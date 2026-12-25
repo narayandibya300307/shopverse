@@ -9,6 +9,7 @@ Version: 3.1.0 - Hardened production checkout plus Gemini customer assistant
 # IMPORTS
 # ============================================================================
 import base64
+import html as html_lib
 import json
 import os
 import re
@@ -181,6 +182,8 @@ class Settings:
     MERCHANT_NAME: str = os.getenv("MERCHANT_NAME", "FBO Store")
     RAZORPAY_KEY_ID: str = os.getenv("RAZORPAY_KEY_ID", "")
     RAZORPAY_KEY_SECRET: str = os.getenv("RAZORPAY_KEY_SECRET", "")
+
+    UNPAID_ORDER_EXPIRY_HOURS: int = int(os.getenv("UNPAID_ORDER_EXPIRY_HOURS", "24"))
 
     # CORS
     CORS_ORIGINS: List[str] = [
@@ -707,6 +710,9 @@ rate_limiters = {
     "upload": RateLimiter(Settings.RATE_LIMIT_UPLOAD, 3600),
 }
 
+# Keyed by account, so changing IP / X-Forwarded-For does not reset it.
+account_login_limiter = RateLimiter(10, 900)
+
 async def check_rate_limit(request: Request, limiter_key: str) -> None:
     """Check rate limit for a request."""
     key_prefix = limiter_key
@@ -954,7 +960,7 @@ class Address(BaseModel):
 
 class CheckoutRequest(BaseModel):
     address: Address
-    payment_method: Literal["upi", "razorpay", "cod"] = "upi"
+    payment_method: Literal["upi"] = "upi"
 
 class UTRSubmitRequest(BaseModel):
     order_id: str
@@ -1182,7 +1188,7 @@ def send_order_confirmation_email(to_email: str, user_name: str, order: dict) ->
     for item in order.get("items", []):
         items_rows += f"""
         <tr>
-            <td style="padding:8px 12px;border-bottom:1px solid #eee;">{item.get('name', 'Product')}</td>
+            <td style="padding:8px 12px;border-bottom:1px solid #eee;">{html_lib.escape(str(item.get('name', 'Product')))}</td>
             <td style="padding:8px 12px;border-bottom:1px solid #eee;text-align:center;">{item.get('quantity', 0)}</td>
             <td style="padding:8px 12px;border-bottom:1px solid #eee;text-align:right;">₹{item.get('price', 0) * item.get('quantity', 0):.2f}</td>
         </tr>"""
@@ -1195,11 +1201,11 @@ def send_order_confirmation_email(to_email: str, user_name: str, order: dict) ->
     <body style="font-family:Arial,sans-serif;background:#f9f9f9;margin:0;padding:0;">
         <div style="max-width:600px;margin:30px auto;background:#fff;border-radius:12px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,0.08);">
             <div style="background:#1a5c38;padding:28px 32px;">
-                <h1 style="color:#fff;margin:0;font-size:22px;">🌿 Order Confirmed!</h1>
+                <h1 style="color:#fff;margin:0;font-size:22px;">🌿 Order Received</h1>
                 <p style="color:#a8d5b5;margin:6px 0 0;">Thank you for your order</p>
             </div>
             <div style="padding:28px 32px;">
-                <p style="font-size:15px;color:#333;">Hi <strong>{user_name}</strong>,</p>
+                <p style="font-size:15px;color:#333;">Hi <strong>{html_lib.escape(user_name)}</strong>,</p>
                 <p style="color:#555;font-size:14px;">We received your order request. Payment is awaiting completion/verification. Here are the details:</p>
                 <div style="background:#f0f7f3;border-left:4px solid #1a5c38;padding:12px 16px;border-radius:6px;margin:16px 0;">
                     <strong style="color:#1a5c38;">Order ID:</strong>
@@ -1225,7 +1231,7 @@ def send_order_confirmation_email(to_email: str, user_name: str, order: dict) ->
                 </table>
                 <div style="margin-top:24px;padding:14px 16px;border:1px solid #eee;border-radius:8px;font-size:13px;color:#555;">
                     <strong style="color:#333;">Delivery Address:</strong><br/>
-                    <span style="margin-top:4px;display:block;">{address_str}</span>
+                    <span style="margin-top:4px;display:block;">{html_lib.escape(address_str)}</span>
                 </div>
                 <p style="font-size:13px;color:#777;margin-top:16px;">
                     <strong>Payment:</strong> {order.get('payment_method', 'UPI').upper()} &nbsp;|&nbsp;
@@ -1240,7 +1246,7 @@ def send_order_confirmation_email(to_email: str, user_name: str, order: dict) ->
     </html>
     """
 
-    return send_email(to_email, f"Order Confirmed — {order.get('order_id', '')}", html)
+    return send_email(to_email, f"Order Received — {order.get('order_id', '')}", html)
 
 def send_delivery_email(to_email: str, user_name: str, order: dict) -> bool:
     """Send delivery confirmation email."""
@@ -1256,14 +1262,14 @@ def send_delivery_email(to_email: str, user_name: str, order: dict) -> bool:
                 <p style="color:#a8d5b5;margin:6px 0 0;">Your order has been successfully delivered</p>
             </div>
             <div style="padding:28px 32px;">
-                <p style="font-size:15px;color:#333;">Hi <strong>{user_name}</strong>,</p>
+                <p style="font-size:15px;color:#333;">Hi <strong>{html_lib.escape(user_name)}</strong>,</p>
                 <p style="color:#555;font-size:14px;">Great news! Your order has been delivered.</p>
                 <div style="background:#f0f7f3;border-left:4px solid #1a5c38;padding:12px 16px;border-radius:6px;margin:16px 0;">
                     <strong style="color:#1a5c38;">Order ID:</strong>
                     <span style="font-family:monospace;color:#333;margin-left:8px;">{order.get('order_id', '')}</span>
                 </div>
                 <div style="margin-top:16px;padding:14px 16px;border:1px solid #eee;border-radius:8px;font-size:13px;color:#555;">
-                    <strong>Delivered To:</strong><br/>{address_str}
+                    <strong>Delivered To:</strong><br/>{html_lib.escape(address_str)}
                 </div>
                 <p style="font-size:14px;color:#333;margin-top:24px;">
                     Thank you for choosing <strong style="color:#1a5c38;">ShopVerse FBO</strong>! 🌿
@@ -1416,6 +1422,8 @@ async def auth_login_endpoint(request: Request, data: LoginRequest):
     await check_rate_limit(request, "login")
 
     email = data.email.lower()
+    if not await account_login_limiter.check(email):
+        raise HTTPException(status_code=429, detail="Too many attempts for this account. Try again in 15 minutes.")
 
     login_attempt = await db_manager.db.login_attempts.insert_one({
         "email": email,
@@ -1849,6 +1857,13 @@ async def admin_update_product_endpoint(
             status_code=http_status.HTTP_400_BAD_REQUEST,
             detail="No fields to update"
         )
+
+    if "price" in update_data or "mrp" in update_data:
+        current = await db_manager.db.products.find_one({"product_id": product_id}, {"_id": 0})
+        if current:
+            merged = {**current, **update_data}
+            if merged.get("price") and merged.get("mrp") and merged["price"] > merged["mrp"]:
+                raise HTTPException(status_code=422, detail="Price cannot exceed MRP")
 
     update_data["updated_at"] = now_iso()
 
@@ -2310,6 +2325,8 @@ async def submit_utr_endpoint(
     if duplicate:
         raise HTTPException(status_code=409, detail="This UTR has already been submitted")
 
+    await reserve_order_stock_again(order)
+
     result = await db_manager.db.orders.update_one(
         {"order_id": data.order_id, "user_id": current_user["user_id"], "status": {"$in": ["awaiting_payment", "payment_failed"]}},
         {"$set": {"payment_ref": utr, "status": "awaiting_verification", "utr_submitted_at": now_iso(), "updated_at": now_iso()}}
@@ -2417,6 +2434,61 @@ async def restore_order_stock_once(order: dict) -> None:
         raise
 
 
+async def reserve_order_stock_again(order: dict) -> None:
+    """Re-reserve stock for an order whose stock was previously returned."""
+    claim = await db_manager.db.orders.update_one(
+        {"order_id": order["order_id"], "stock_restored_at": {"$exists": True}},
+        {"$unset": {"stock_restored_at": ""}},
+    )
+    if claim.modified_count != 1:
+        return  # stock is still reserved
+    reserved = []
+    try:
+        for item in order.get("items", []):
+            qty = int(item.get("quantity", 0))
+            result = await db_manager.db.products.update_one(
+                {"product_id": item.get("product_id"), "stock": {"$gte": qty}},
+                {"$inc": {"stock": -qty}},
+            )
+            if result.modified_count != 1:
+                raise HTTPException(status_code=409, detail=f"Insufficient stock for {item.get('name', 'a product')}")
+            reserved.append((item.get("product_id"), qty))
+    except Exception:
+        for product_id, qty in reserved:
+            await db_manager.db.products.update_one({"product_id": product_id}, {"$inc": {"stock": qty}})
+        await db_manager.db.orders.update_one(
+            {"order_id": order["order_id"]}, {"$set": {"stock_restored_at": now_iso()}}
+        )
+        raise
+
+
+async def expire_unpaid_orders() -> int:
+    """Cancel orders that never received a UTR and return their stock."""
+    if Settings.UNPAID_ORDER_EXPIRY_HOURS <= 0:
+        return 0
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=Settings.UNPAID_ORDER_EXPIRY_HOURS)).isoformat()
+    query = {"status": "awaiting_payment", "created_at": {"$lt": cutoff}}
+    expired = 0
+    for order in await db_manager.db.orders.find(query, {"_id": 0}).to_list(length=500):
+        claim = await db_manager.db.orders.update_one(
+            {"order_id": order["order_id"], "status": order["status"]},
+            {"$set": {"status": "cancelled", "cancelled_at": now_iso(), "cancelled_by": "expiry"}},
+        )
+        if claim.modified_count == 1:
+            await restore_order_stock_once(order)
+            expired += 1
+    return expired
+
+
+async def expiry_loop():
+    while True:
+        try:
+            await expire_unpaid_orders()
+        except Exception as e:
+            logger.error(f"Order expiry failed: {e}")
+        await asyncio.sleep(3600)
+
+
 async def admin_update_order_status_endpoint(
     order_id: str = PathParam(..., regex=r'^ord_[a-f0-9]{12}$'),
     new_status: str = Form(..., alias="status"),
@@ -2442,6 +2514,12 @@ async def admin_update_order_status_endpoint(
     current = order.get("status")
     if new_status != current and new_status not in transitions.get(current, set()):
         raise HTTPException(status_code=409, detail=f"Cannot change order from {current} to {new_status}")
+
+    if new_status != current:
+        if new_status == "payment_failed":
+            await restore_order_stock_once(order)
+        elif new_status in ("awaiting_payment", "awaiting_verification", "confirmed"):
+            await reserve_order_stock_again(order)
 
     update = {"status": new_status, "updated_at": now_iso()}
     if new_status == "confirmed" and not order.get("paid_at"):
@@ -2514,6 +2592,12 @@ async def admin_delete_order_endpoint(
     admin: dict = Depends(get_current_admin_user)
 ):
     """Delete an order (admin only)."""
+    order = await db_manager.db.orders.find_one({"order_id": order_id}, {"_id": 0})
+    if order:
+        if order.get("status") not in ("awaiting_payment", "payment_failed", "cancelled"):
+            raise HTTPException(status_code=409, detail="Only unpaid, failed or cancelled orders can be deleted")
+        await restore_order_stock_once(order)
+
     result = await db_manager.db.orders.delete_one({"order_id": order_id})
 
     if result.deleted_count == 0:
@@ -2742,6 +2826,7 @@ async def lifespan(app: FastAPI):
     logger.info(f"Starting {Settings.APP_NAME} v{Settings.APP_VERSION}")
     await db_manager.connect()
     await seed_initial_data()
+    expiry_task = asyncio.create_task(expiry_loop())
 
     if Settings.KEEP_ALIVE_ENABLED and Settings.ENVIRONMENT == "production":
         _keep_alive_task = asyncio.create_task(keep_alive_loop())
@@ -2752,6 +2837,7 @@ async def lifespan(app: FastAPI):
     yield
 
     logger.info("Shutting down application...")
+    expiry_task.cancel()
     if _keep_alive_task:
         _keep_alive_task.cancel()
         try:
@@ -3299,7 +3385,7 @@ async def chat_endpoint(request: Request, data: ChatRequest):
             "name": Settings.APP_NAME,
             "shipping_threshold": Settings.SHIPPING_THRESHOLD,
             "shipping_fee": Settings.SHIPPING_FEE,
-            "payment_methods": ["upi", "razorpay", "cod"],
+            "payment_methods": ["upi"],
         },
         "products": [_chat_product_context(p) for p in products],
         "customer_order": order_context,
