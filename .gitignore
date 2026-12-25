@@ -112,3 +112,7 @@ credentials.json
 # this folder is only a fallback if Cloudinary env vars are unset.
 backend-clean/uploads/*
 !backend-clean/uploads/.gitkeep
+
+# Internal notes - may contain private details
+memory/PRD.md
+!.env.example
